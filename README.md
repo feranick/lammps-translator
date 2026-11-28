@@ -188,7 +188,7 @@ lammps_translator/
   stale.py      the server's guard (GUARD)       workers.py   pool workers end with their server
   io_util.py    atomic JSON I/O, numeric utils   runtime.py   llmt-runtime (RT) with lmpt's hooks
   api.py, cli.py, mcp_server.py
-tests/test_lmpt.py  tests/test_slurm.py  tests/test_server.py  tests/test_runtime.py  tests/test_decks.py  tests/conftest.py    examples/studies.json    context_new_version.md
+tests/test_lmpt.py  tests/test_slurm.py  tests/test_server.py  tests/test_runtime.py  tests/test_decks.py  tests/conftest.py    examples/studies.json    planning.md (session context)
 (SLURM tests use llmt-runtime's fake SLURM, llmt_runtime.testing.fake_slurm)
 ```
 
