@@ -190,6 +190,100 @@ def system_elements(system: dict) -> list[str]:
     return out
 
 
+def _check_system_lattice(s, E):
+    kind = s["lattice"]
+    if kind != "custom" and kind not in LATTICES:
+        E.append(f"system.lattice: '{kind}' is not one of {sorted(LATTICES) + ['custom']}"); return
+    els = s.get("elements")
+    if kind == "custom":
+        cell, basis = s.get("cell"), s.get("basis")
+        if not (isinstance(cell, list) and len(cell) == 3 and all(_pos(c) for c in cell)):
+            E.append("system.cell: [ax, ay, az] in A (orthorhombic) for a custom lattice")
+        if not (isinstance(basis, list) and basis and all(isinstance(b, list) and len(b) == 4 for b in basis)):
+            E.append("system.basis: [[site, fx, fy, fz], ...] with site an index into elements")
+        nsites = 1 + max((int(b[0]) for b in basis or [] if isinstance(b, list) and b and isinstance(b[0], int)),
+                         default=0)
+    else:
+        nsites = LATTICES[kind]["sites"]
+        if not _pos(s.get("a")):
+            E.append("system.a: the lattice constant in A (e.g. 3.615 for Cu)")
+        if kind == "hcp" and "c" in s and not _pos(s["c"]):
+            E.append("system.c: hcp c in A")
+    if not (isinstance(els, list) and len(els) == nsites and all(isinstance(e, str) for e in els)):
+        E.append(f"system.elements: {nsites} name(s) for lattice '{kind}' ({LATTICE_DOC.get(kind, '')})")
+    size = s.get("size")
+    if size is not None and not (_vec3i(size) and all(n >= 1 for n in size)):
+        E.append("system.size: [nx, ny, nz] positive integers (or omit for auto)")
+    if "orient" in s:
+        o = s["orient"]
+        if kind not in LATTICES or not LATTICES[kind]["cubic"]:
+            E.append("system.orient: only for cubic lattices")
+        elif not (isinstance(o, dict) and all(_vec3i(o.get(k)) for k in "xyz")):
+            E.append("system.orient: {x: [h,k,l], y: [h,k,l], z: [h,k,l]} integer directions")
+        else:
+            x, y, z = o["x"], o["y"], o["z"]
+            d = lambda u, v: sum(a * b for a, b in zip(u, v))
+            if d(x, y) or d(y, z) or d(x, z):
+                E.append("system.orient: x, y, z must be mutually orthogonal")
+            cr = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+            if d(cr, z) <= 0:
+                E.append("system.orient: x, y, z must be right-handed (x cross y along z)")
+    for i, sub in enumerate(s.get("substitute") or []):
+        if not (isinstance(sub, dict) and isinstance(sub.get("from"), str) and isinstance(sub.get("to"), str)
+                and _num(sub.get("fraction")) and 0 < sub["fraction"] <= 1):
+            E.append(f"system.substitute[{i}]: {{from: El, to: El2, fraction: 0..1}}")
+        elif isinstance(els, list) and sub["from"] not in els:
+            E.append(f"system.substitute[{i}].from: '{sub['from']}' is not in elements {els}")
+    if "perturb" in s and not (_num(s["perturb"]) and s["perturb"] >= 0):
+        E.append("system.perturb: displacement amplitude in A (>= 0)")
+
+
+def _check_system_molecules(s, E):
+    ms = s["molecules"]
+    if not (isinstance(ms, list) and ms):
+        E.append("system.molecules: [{molecule: name or {...}, count: n}, ...]"); return
+    for i, m in enumerate(ms):
+        if not isinstance(m, dict):
+            E.append(f"system.molecules[{i}]: {{molecule, count}}"); continue
+        if not (isinstance(m.get("count"), int) and m["count"] >= 1):
+            E.append(f"system.molecules[{i}].count: a positive integer")
+        mol = m.get("molecule")
+        if isinstance(mol, str):
+            if mol not in MOLECULES:
+                E.append(f"system.molecules[{i}].molecule: '{mol}' is not built in ({sorted(MOLECULES)}); "
+                         "or give {atoms, bonds}")
+        elif isinstance(mol, dict):
+            atoms = mol.get("atoms")
+            if not (isinstance(atoms, list) and atoms and all(
+                    isinstance(a, list) and len(a) == 4 and isinstance(a[0], str) and all(_num(t) for t in a[1:])
+                    for a in atoms)):
+                E.append(f"system.molecules[{i}].molecule.atoms: [[label, x, y, z], ...] in A")
+                continue
+            n = len(atoms)
+            for key, k in (("bonds", 2), ("angles", 3), ("dihedrals", 4)):
+                for j, b in enumerate(mol.get(key) or []):
+                    if not (isinstance(b, list) and len(b) == k and all(isinstance(t, int) and 0 <= t < n for t in b)):
+                        E.append(f"system.molecules[{i}].molecule.{key}[{j}]: {k} atom indices 0..{n - 1}")
+        else:
+            E.append(f"system.molecules[{i}].molecule: a built-in name or {{atoms, bonds}}")
+    if ("density_g_cm3" in s) == ("box" in s):
+        E.append("system: give density_g_cm3 or box (one of them) for molecules")
+    if "density_g_cm3" in s and not _pos(s["density_g_cm3"]):
+        E.append("system.density_g_cm3: positive")
+    if "box" in s and not (isinstance(s["box"], list) and len(s["box"]) == 3 and all(_pos(t) for t in s["box"])):
+        E.append("system.box: [lx, ly, lz] in A")
+
+
+def _check_system_data(s, E):
+    if not isinstance(s["data"], str) or not s["data"].strip():
+        E.append("system.data: the data file text or a path")
+    if s.get("atom_style", "atomic") not in ("atomic", "charge", "full"):
+        E.append("system.atom_style: atomic | charge | full")
+    tn = s.get("type_names")
+    if not (isinstance(tn, list) and tn and all(isinstance(t, str) for t in tn)):
+        E.append("system.type_names: [name per atom type, in type order]")
+
+
 def _check_system(s, E, W):
     if not isinstance(s, dict):
         E.append("system: an object with lattice, molecules or data"); return
@@ -197,93 +291,11 @@ def _check_system(s, E, W):
     if len(kinds) != 1:
         E.append(f"system: give exactly one of lattice, molecules, data (got {kinds or 'none'})"); return
     if "lattice" in s:
-        kind = s["lattice"]
-        if kind != "custom" and kind not in LATTICES:
-            E.append(f"system.lattice: '{kind}' is not one of {sorted(LATTICES) + ['custom']}"); return
-        els = s.get("elements")
-        if kind == "custom":
-            cell, basis = s.get("cell"), s.get("basis")
-            if not (isinstance(cell, list) and len(cell) == 3 and all(_pos(c) for c in cell)):
-                E.append("system.cell: [ax, ay, az] in A (orthorhombic) for a custom lattice")
-            if not (isinstance(basis, list) and basis and all(isinstance(b, list) and len(b) == 4 for b in basis)):
-                E.append("system.basis: [[site, fx, fy, fz], ...] with site an index into elements")
-            nsites = 1 + max((int(b[0]) for b in basis or [] if isinstance(b, list) and b and isinstance(b[0], int)),
-                             default=0)
-        else:
-            nsites = LATTICES[kind]["sites"]
-            if not _pos(s.get("a")):
-                E.append("system.a: the lattice constant in A (e.g. 3.615 for Cu)")
-            if kind == "hcp" and "c" in s and not _pos(s["c"]):
-                E.append("system.c: hcp c in A")
-        if not (isinstance(els, list) and len(els) == nsites and all(isinstance(e, str) for e in els)):
-            E.append(f"system.elements: {nsites} name(s) for lattice '{kind}' ({LATTICE_DOC.get(kind, '')})")
-        size = s.get("size")
-        if size is not None and not (_vec3i(size) and all(n >= 1 for n in size)):
-            E.append("system.size: [nx, ny, nz] positive integers (or omit for auto)")
-        if "orient" in s:
-            o = s["orient"]
-            if kind not in LATTICES or not LATTICES[kind]["cubic"]:
-                E.append("system.orient: only for cubic lattices")
-            elif not (isinstance(o, dict) and all(_vec3i(o.get(k)) for k in "xyz")):
-                E.append("system.orient: {x: [h,k,l], y: [h,k,l], z: [h,k,l]} integer directions")
-            else:
-                x, y, z = o["x"], o["y"], o["z"]
-                d = lambda u, v: sum(a * b for a, b in zip(u, v))
-                if d(x, y) or d(y, z) or d(x, z):
-                    E.append("system.orient: x, y, z must be mutually orthogonal")
-                cr = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
-                if d(cr, z) <= 0:
-                    E.append("system.orient: x, y, z must be right-handed (x cross y along z)")
-        for i, sub in enumerate(s.get("substitute") or []):
-            if not (isinstance(sub, dict) and isinstance(sub.get("from"), str) and isinstance(sub.get("to"), str)
-                    and _num(sub.get("fraction")) and 0 < sub["fraction"] <= 1):
-                E.append(f"system.substitute[{i}]: {{from: El, to: El2, fraction: 0..1}}")
-            elif isinstance(els, list) and sub["from"] not in els:
-                E.append(f"system.substitute[{i}].from: '{sub['from']}' is not in elements {els}")
-        if "perturb" in s and not (_num(s["perturb"]) and s["perturb"] >= 0):
-            E.append("system.perturb: displacement amplitude in A (>= 0)")
+        _check_system_lattice(s, E)
     elif "molecules" in s:
-        ms = s["molecules"]
-        if not (isinstance(ms, list) and ms):
-            E.append("system.molecules: [{molecule: name or {...}, count: n}, ...]"); return
-        for i, m in enumerate(ms):
-            if not isinstance(m, dict):
-                E.append(f"system.molecules[{i}]: {{molecule, count}}"); continue
-            if not (isinstance(m.get("count"), int) and m["count"] >= 1):
-                E.append(f"system.molecules[{i}].count: a positive integer")
-            mol = m.get("molecule")
-            if isinstance(mol, str):
-                if mol not in MOLECULES:
-                    E.append(f"system.molecules[{i}].molecule: '{mol}' is not built in ({sorted(MOLECULES)}); "
-                             "or give {atoms, bonds}")
-            elif isinstance(mol, dict):
-                atoms = mol.get("atoms")
-                if not (isinstance(atoms, list) and atoms and all(
-                        isinstance(a, list) and len(a) == 4 and isinstance(a[0], str) and all(_num(t) for t in a[1:])
-                        for a in atoms)):
-                    E.append(f"system.molecules[{i}].molecule.atoms: [[label, x, y, z], ...] in A")
-                    continue
-                n = len(atoms)
-                for key, k in (("bonds", 2), ("angles", 3), ("dihedrals", 4)):
-                    for j, b in enumerate(mol.get(key) or []):
-                        if not (isinstance(b, list) and len(b) == k and all(isinstance(t, int) and 0 <= t < n for t in b)):
-                            E.append(f"system.molecules[{i}].molecule.{key}[{j}]: {k} atom indices 0..{n - 1}")
-            else:
-                E.append(f"system.molecules[{i}].molecule: a built-in name or {{atoms, bonds}}")
-        if ("density_g_cm3" in s) == ("box" in s):
-            E.append("system: give density_g_cm3 or box (one of them) for molecules")
-        if "density_g_cm3" in s and not _pos(s["density_g_cm3"]):
-            E.append("system.density_g_cm3: positive")
-        if "box" in s and not (isinstance(s["box"], list) and len(s["box"]) == 3 and all(_pos(t) for t in s["box"])):
-            E.append("system.box: [lx, ly, lz] in A")
+        _check_system_molecules(s, E)
     else:
-        if not isinstance(s["data"], str) or not s["data"].strip():
-            E.append("system.data: the data file text or a path")
-        if s.get("atom_style", "atomic") not in ("atomic", "charge", "full"):
-            E.append("system.atom_style: atomic | charge | full")
-        tn = s.get("type_names")
-        if not (isinstance(tn, list) and tn and all(isinstance(t, str) for t in tn)):
-            E.append("system.type_names: [name per atom type, in type order]")
+        _check_system_data(s, E)
 
 
 def _pair_key(k, names):
@@ -395,6 +407,102 @@ def _check_forcefield(ff, study, E, W):
         E.append("forcefield.cutoff: positive, A")
 
 
+def _check_stage_minimize(where, st, E):
+    if st.get("box", "fixed") not in ("fixed", "iso", "aniso", "tri"):
+        E.append(f"{where}.box: fixed | iso | aniso | tri")
+    if "ftol" in st and not _pos(st["ftol"]):
+        E.append(f"{where}.ftol: positive")
+    if "maxiter" in st and not (isinstance(st["maxiter"], int) and st["maxiter"] > 0):
+        E.append(f"{where}.maxiter: positive integer")
+
+
+def _check_stage_md(where, k, st, study, mol, E, W):
+    if not (isinstance(st.get("steps"), int) and st["steps"] > 0):
+        E.append(f"{where}.steps: a positive integer number of MD steps")
+    if k in ("nvt", "npt") and not _pos(st.get("T")):
+        E.append(f"{where}.T: temperature in K (> 0)")
+    if "T" in st and not (_num(st["T"]) and st["T"] >= 0):
+        E.append(f"{where}.T: K >= 0")
+    if "T_end" in st and not _pos(st["T_end"]):
+        E.append(f"{where}.T_end: K > 0")
+    if "dt_fs" in st:
+        if not _pos(st["dt_fs"]):
+            E.append(f"{where}.dt_fs: positive, fs")
+        elif st["dt_fs"] > 5:
+            E.append(f"{where}.dt_fs: {st['dt_fs']} fs is too large (<= 5; 1-2 typical)")
+        else:
+            rigid = bool((study.get("forcefield") or {}).get("rigid")) or any(
+                isinstance(m, dict) and m.get("molecule") in ("spce", "tip3p")
+                for m in study.get("system", {}).get("molecules") or [])
+            lim = 3.0 if not mol else (2.0 if rigid else 1.0)
+            if st["dt_fs"] > lim + 1e-9:
+                W.append(f"{where}.dt_fs: {st['dt_fs']} fs is large for this system (<= {lim:g} fs usual); "
+                         "check the energy drift with an nve stage")
+    if st.get("thermostat", "nose_hoover") not in ("nose_hoover", "langevin"):
+        E.append(f"{where}.thermostat: nose_hoover | langevin")
+    if k == "npt":
+        if st.get("coupling", "iso") not in ("iso", "aniso", "tri"):
+            E.append(f"{where}.coupling: iso | aniso | tri")
+        if "P_bar" in st and not _num(st["P_bar"]):
+            E.append(f"{where}.P_bar: a number (bar)")
+    if st.get("velocities", "create") not in ("create", "keep"):
+        E.append(f"{where}.velocities: create | keep")
+    af = st.get("average_from", 0.5)
+    if not (_num(af) and 0 <= af < 1):
+        E.append(f"{where}.average_from: 0 <= fraction < 1")
+    for key in ("thermo_every", "dump_every", "seed"):
+        if key in st and not (isinstance(st[key], int) and st[key] > 0):
+            E.append(f"{where}.{key}: positive integer")
+    if "rdf" in st and not isinstance(st["rdf"], dict):
+        E.append(f"{where}.rdf: {{pairs?, r_max?, bins?}}")
+    if "msd" in st and not isinstance(st["msd"], dict):
+        E.append(f"{where}.msd: {{of?: [types]}}")
+    labels = system_elements(study.get("system", {}))
+    for pr in (st.get("rdf") or {}).get("pairs") or []:
+        if not (isinstance(pr, list) and len(pr) == 2 and all(p in labels for p in pr)):
+            E.append(f"{where}.rdf.pairs: [[A, B], ...] with names in {labels}")
+    for t in (st.get("msd") or {}).get("of") or []:
+        if t not in labels:
+            E.append(f"{where}.msd.of: '{t}' is not in {labels}")
+
+
+def _check_stage_elastic_eos(where, k, st, mol, E, W):
+    if "strain" in st and not (_pos(st["strain"]) and st["strain"] <= 0.2):
+        E.append(f"{where}.strain: 0 < strain <= 0.2")
+    if k == "eos" and "n" in st and not (isinstance(st["n"], int) and st["n"] >= 5):
+        E.append(f"{where}.n: >= 5 points")
+    if mol:
+        W.append(f"{where}: {k} of a molecular system is a static (0 K) property of the current structure")
+
+
+def _check_stage_surface(where, st, study, is_lattice, E):
+    if not is_lattice:
+        E.append(f"{where}: surface needs a lattice system")
+    mil = st.get("miller")
+    if not (_vec3i(mil) and any(mil)):
+        E.append(f"{where}.miller: [h, k, l] integers, not all zero")
+    else:
+        kind = study["system"].get("lattice")
+        if kind == "hcp" and [abs(t) for t in mil] != [0, 0, 1]:
+            E.append(f"{where}.miller: hcp supports [0, 0, 1] only")
+        if kind == "custom" and [abs(t) for t in mil] not in ([1, 0, 0], [0, 1, 0], [0, 0, 1]):
+            E.append(f"{where}.miller: custom lattices support [1,0,0], [0,1,0], [0,0,1] only")
+    if "vacuum" in st and not (_num(st["vacuum"]) and st["vacuum"] >= 5):
+        E.append(f"{where}.vacuum: >= 5 A")
+    if "layers" in st and not (isinstance(st["layers"], int) and st["layers"] >= 2):
+        E.append(f"{where}.layers: integer >= 2")
+
+
+def _check_stage_thermal_expansion(where, st, is_lattice, E, W):
+    T = st.get("T")
+    if not (isinstance(T, list) and len(T) >= 2 and all(_pos(t) for t in T)):
+        E.append(f"{where}.T: [K, K, ...] at least two temperatures")
+    if "steps" in st and not (isinstance(st["steps"], int) and st["steps"] >= 1000):
+        E.append(f"{where}.steps: >= 1000")
+    if not is_lattice:
+        W.append(f"{where}: no lattice: a(T) is reported as V^(1/3) scaling of the initial cell")
+
+
 def _check_stage(i, st, study, E, W):
     where = f"stages[{i}]"
     if not isinstance(st, dict) or st.get("kind") not in STAGE_KINDS:
@@ -412,97 +520,19 @@ def _check_stage(i, st, study, E, W):
     is_lattice = "lattice" in study.get("system", {})
     mol = molecular(study)
     if k == "minimize":
-        if st.get("box", "fixed") not in ("fixed", "iso", "aniso", "tri"):
-            E.append(f"{where}.box: fixed | iso | aniso | tri")
-        for key in ("ftol",):
-            if key in st and not _pos(st[key]):
-                E.append(f"{where}.{key}: positive")
-        if "maxiter" in st and not (isinstance(st["maxiter"], int) and st["maxiter"] > 0):
-            E.append(f"{where}.maxiter: positive integer")
-    if k in MD_KINDS:
-        if not (isinstance(st.get("steps"), int) and st["steps"] > 0):
-            E.append(f"{where}.steps: a positive integer number of MD steps")
-        if k in ("nvt", "npt") and not _pos(st.get("T")):
-            E.append(f"{where}.T: temperature in K (> 0)")
-        if "T" in st and not (_num(st["T"]) and st["T"] >= 0):
-            E.append(f"{where}.T: K >= 0")
-        if "T_end" in st and not _pos(st["T_end"]):
-            E.append(f"{where}.T_end: K > 0")
-        if "dt_fs" in st:
-            if not _pos(st["dt_fs"]):
-                E.append(f"{where}.dt_fs: positive, fs")
-            elif st["dt_fs"] > 5:
-                E.append(f"{where}.dt_fs: {st['dt_fs']} fs is too large (<= 5; 1-2 typical)")
-            else:
-                rigid = bool((study.get("forcefield") or {}).get("rigid")) or any(
-                    isinstance(m, dict) and m.get("molecule") in ("spce", "tip3p")
-                    for m in study.get("system", {}).get("molecules") or [])
-                lim = 3.0 if not mol else (2.0 if rigid else 1.0)
-                if st["dt_fs"] > lim + 1e-9:
-                    W.append(f"{where}.dt_fs: {st['dt_fs']} fs is large for this system (<= {lim:g} fs usual); "
-                             "check the energy drift with an nve stage")
-        if st.get("thermostat", "nose_hoover") not in ("nose_hoover", "langevin"):
-            E.append(f"{where}.thermostat: nose_hoover | langevin")
-        if k == "npt":
-            if st.get("coupling", "iso") not in ("iso", "aniso", "tri"):
-                E.append(f"{where}.coupling: iso | aniso | tri")
-            if "P_bar" in st and not _num(st["P_bar"]):
-                E.append(f"{where}.P_bar: a number (bar)")
-        if st.get("velocities", "create") not in ("create", "keep"):
-            E.append(f"{where}.velocities: create | keep")
-        af = st.get("average_from", 0.5)
-        if not (_num(af) and 0 <= af < 1):
-            E.append(f"{where}.average_from: 0 <= fraction < 1")
-        for key in ("thermo_every", "dump_every", "seed"):
-            if key in st and not (isinstance(st[key], int) and st[key] > 0):
-                E.append(f"{where}.{key}: positive integer")
-        if "rdf" in st and not isinstance(st["rdf"], dict):
-            E.append(f"{where}.rdf: {{pairs?, r_max?, bins?}}")
-        if "msd" in st and not isinstance(st["msd"], dict):
-            E.append(f"{where}.msd: {{of?: [types]}}")
-        labels = system_elements(study.get("system", {}))
-        for pr in (st.get("rdf") or {}).get("pairs") or []:
-            if not (isinstance(pr, list) and len(pr) == 2 and all(p in labels for p in pr)):
-                E.append(f"{where}.rdf.pairs: [[A, B], ...] with names in {labels}")
-        for t in (st.get("msd") or {}).get("of") or []:
-            if t not in labels:
-                E.append(f"{where}.msd.of: '{t}' is not in {labels}")
-    if k in ("elastic", "eos"):
-        if "strain" in st and not (_pos(st["strain"]) and st["strain"] <= 0.2):
-            E.append(f"{where}.strain: 0 < strain <= 0.2")
-        if k == "eos" and "n" in st and not (isinstance(st["n"], int) and st["n"] >= 5):
-            E.append(f"{where}.n: >= 5 points")
-        if mol:
-            W.append(f"{where}: {k} of a molecular system is a static (0 K) property of the current structure")
-    if k == "vacancy" and mol:
+        _check_stage_minimize(where, st, E)
+    elif k in MD_KINDS:
+        _check_stage_md(where, k, st, study, mol, E, W)
+    elif k in ("elastic", "eos"):
+        _check_stage_elastic_eos(where, k, st, mol, E, W)
+    elif k == "vacancy" and mol:
         E.append(f"{where}: vacancy needs an atomic system")
-    if k == "surface":
-        if not is_lattice:
-            E.append(f"{where}: surface needs a lattice system")
-        mil = st.get("miller")
-        if not (_vec3i(mil) and any(mil)):
-            E.append(f"{where}.miller: [h, k, l] integers, not all zero")
-        else:
-            kind = study["system"].get("lattice")
-            if kind == "hcp" and [abs(t) for t in mil] != [0, 0, 1]:
-                E.append(f"{where}.miller: hcp supports [0, 0, 1] only")
-            if kind == "custom" and [abs(t) for t in mil] not in ([1, 0, 0], [0, 1, 0], [0, 0, 1]):
-                E.append(f"{where}.miller: custom lattices support [1,0,0], [0,1,0], [0,0,1] only")
-        if "vacuum" in st and not (_num(st["vacuum"]) and st["vacuum"] >= 5):
-            E.append(f"{where}.vacuum: >= 5 A")
-        if "layers" in st and not (isinstance(st["layers"], int) and st["layers"] >= 2):
-            E.append(f"{where}.layers: integer >= 2")
-    if k == "thermal_expansion":
-        T = st.get("T")
-        if not (isinstance(T, list) and len(T) >= 2 and all(_pos(t) for t in T)):
-            E.append(f"{where}.T: [K, K, ...] at least two temperatures")
-        if "steps" in st and not (isinstance(st["steps"], int) and st["steps"] >= 1000):
-            E.append(f"{where}.steps: >= 1000")
-        if not is_lattice:
-            W.append(f"{where}: no lattice: a(T) is reported as V^(1/3) scaling of the initial cell")
-    for key in ("relax",):
-        if key in st and not isinstance(st[key], bool):
-            E.append(f"{where}.{key}: true | false")
+    elif k == "surface":
+        _check_stage_surface(where, st, study, is_lattice, E)
+    elif k == "thermal_expansion":
+        _check_stage_thermal_expansion(where, st, is_lattice, E, W)
+    if "relax" in st and not isinstance(st["relax"], bool):
+        E.append(f"{where}.relax: true | false")
 
 
 def validate_study(study) -> dict:

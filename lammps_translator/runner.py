@@ -338,164 +338,187 @@ class Study:
     def analyse(self, sd: dict, nm: str, out: dict, log: dict, state: System) -> dict:
         k = sd["kind"]
         tg = tag_dict(log)
-        u = self.units
         meta = out["meta"]
         if k == "energy":
             return self.static_summary(tg["E"], state)
         if k == "minimize":
-            t = tg["final"]
-            r = self.static_summary(t, state)
-            r.update(self.lattice_constants(t, state))
-            r["stop"] = log["stops"]
-            r["density_g_cm3"] = A.r(state.total_mass() / t["vol"] * AMU_A3_TO_G_CM3, 8)
-            if meta["cycles"]:
-                r["cycle_pressures_GPa"] = [A.r(tg[f"cycle{c + 1}"]["press"] * UNITS[u]["p_to_GPa"], 6)
-                                            for c in range(meta["cycles"])]
-                target = float(sd.get("P_bar", 0.0)) * 1e-4
-                dp = abs(r["pressure_GPa"] - target) if sd.get("box") == "iso" else max(
-                    abs(-x - target) for x in r["stress_GPa"][:3])
-                r["pressure_error_GPa"] = A.r(dp, 4)
-                if dp > 0.01:
-                    self.unreliable.append(f"{nm}: box relaxation ended {dp:.3g} GPa from the target pressure")
-                elif dp > 1e-4:
-                    self.warnings.append(f"{nm}: box relaxation ended {dp:.2g} GPa from the target pressure")
-            if r["fmax_eV_A"] > 1e-3:
-                self.warnings.append(f"{nm}: largest force {r['fmax_eV_A']:.2g} eV/A after minimization "
-                                     f"(stop: {log['stops'][-1] if log['stops'] else '?'})")
-            if r["fmax_eV_A"] > 0.05:
-                self.unreliable.append(f"{nm}: minimization did not converge (largest force {r['fmax_eV_A']:.2g} eV/A)")
-            return r
+            return self._analyse_minimize(sd, nm, meta, tg, log, state)
         if k in MD_KINDS:
-            blk = max(log["blocks"], key=lambda b: len(b["rows"]))
-            r = A.md_summary(blk, meta, u, state.n, state.nmolecules(), state.total_mass())
-            r["final"] = self.static_summary(tg["final"], state)
-            r["final"].update(self.lattice_constants(tg["final"], state))
-            mean, err = r["mean"], r["err"]
-            if self.s0.lattice and k == "npt":
-                f = (mean["volume_A3"] / self.s0.volume()) ** (1 / 3)
-                r["mean"]["a_A"] = A.r(self.s0.lattice["a"] * f, 10)
-            if k in ("nvt", "npt"):
-                Tt = 0.5 * (meta["T"] + meta["T_end"])
-                if abs(mean["T_K"] - Tt) > max(0.05 * Tt, 3 * (err["T_K"] or 0)):
-                    self.warnings.append(f"{nm}: mean T {mean['T_K']:.4g} K vs target {Tt:g} K: equilibrate longer")
-            if k == "npt":
-                Pt = float(sd.get("P_bar", 0.0))
-                if err["P_bar"] and abs(mean["P_bar"] - Pt) > 4 * err["P_bar"] + 50:
-                    self.warnings.append(f"{nm}: mean P {mean['P_bar']:.4g} bar vs target {Pt:g} bar (err "
-                                         f"{err['P_bar']:.2g}): run longer")
-            if k == "nve" and r.get("etotal_slope_eV_per_atom_ps") is not None:
-                d = abs(r["etotal_slope_eV_per_atom_ps"])
-                self.checks.setdefault("energy_drift", {})[nm] = {"eV_per_atom_ps": r["etotal_slope_eV_per_atom_ps"],
-                                                                 "pass": d < 1e-3}
-                if d > 1e-3:
-                    self.warnings.append(f"{nm}: total energy drifts {d:.2g} eV/atom/ps: smaller dt_fs")
-                if d > 1e-2:
-                    self.unreliable.append(f"{nm}: energy not conserved ({d:.2g} eV/atom/ps)")
-            if "rdf" in meta:
-                f = log["dir"] / "rdf.txt"
-                r["rdf"] = A.rdf_summary(read_ave_vector(f) if f.is_file() else [], meta["rdf"])
-            for key in list(r["err"]):
-                if r["err"][key] is None:
-                    r["err"].pop(key)
-            return r
+            return self._analyse_md(sd, nm, meta, tg, log, state)
         if k == "elastic":
-            r = A.elastic_constants(tg, meta["strain"], u)
-            r["strain"] = meta["strain"]
-            r["relax"] = meta["relax"]
-            Cmax = max(abs(x) for row in r["C_GPa"] for x in row)
-            ok_sym = r["asymmetry_GPa"] <= 0.02 * Cmax + 0.05
-            chk = {"symmetry": ok_sym, "born_stable": r["born_stable"]}
-            P = r["reference_pressure_GPa"]
-            if abs(P) > 0.1:
-                self.warnings.append(f"{nm}: the cell is at {P:.3g} GPa: these are stress-strain coefficients at that "
-                                     "pressure (minimize with box: iso first for zero-pressure constants)")
-            if self.m["kind"] in ("lj", "morse", "buck", "coul") and not self.m["molecular"] and self.s0.lattice \
-                    and self.s0.lattice["kind"] in ("fcc", "bcc", "sc", "rocksalt", "cscl") and abs(P) < 0.01 \
-                    and not self.study["system"].get("substitute"):
-                c = r["cubic"]
-                chk["cauchy"] = {"C12_minus_C44_GPa": c["cauchy_C12_minus_C44_GPa"],
-                                 "pass": abs(c["cauchy_C12_minus_C44_GPa"] - 2 * P) <= 1e-3 * c["C11_GPa"] + 1e-3}
-                if not chk["cauchy"]["pass"]:
-                    self.unreliable.append(f"{nm}: pair potential breaks the Cauchy relation C12 = C44 (+2P)")
-            if not ok_sym:
-                self.warnings.append(f"{nm}: C is not symmetric to 2 % (asymmetry {r['asymmetry_GPa']:.3g} GPa): "
-                                     "relax the cell first or change strain")
-            self.checks[nm] = chk
-            return r
+            return self._analyse_elastic(nm, meta, tg)
         if k == "eos":
-            n = state.n
-            ec = UNITS[u]["e_to_eV"]
-            pts = [tg[f"v{j}"] for j in range(len(meta["scales"]))]
-            V = np.array([t["vol"] / n for t in pts])
-            E = np.array([t["pe"] * ec / n for t in pts])
-            P = np.array([t["press"] * UNITS[u]["p_to_GPa"] for t in pts])
-            fit = A.birch_murnaghan(V, E)
-            r = {"points": [{"V_per_atom_A3": A.r(v, 10), "E_per_atom_eV": A.r(e, 12), "P_GPa": A.r(p, 8)}
-                            for v, e, p in zip(V, E, P)], **{k2: v for k2, v in fit.items() if k2 != "P_fit_GPa"}}
-            chk = A.work_check(np.array(meta["scales"]), V, E, P, 2 * getattr(self, "kspace_tolE", 0.0))
-            self.checks[nm] = chk
-            if not chk["pass"]:
-                self.unreliable.append(f"{nm}: the energy change between volumes differs from the work of LAMMPS's "
-                                       f"pressure (-integral P dV) by {chk['max_rel_mismatch']:.2g} of the curve's span: "
-                                       "energy jumps at the cutoff (use shift: true or a longer cutoff) or an "
-                                       "inconsistent virial")
-            elif not chk["smooth"]:
-                self.warnings.append(f"{nm}: pressure has kinks ({chk['max_rel_mismatch']:.2g} of the span between "
-                                     "energy and -integral P dV): neighbour shells cross a cutoff where forces are not "
-                                     "zero; B0' is less certain (use a smaller strain)")
-            if fit.get("ok"):
-                r["fit_max_pressure_error_GPa"] = A.r(float(np.max(np.abs(P - np.array(fit["P_fit_GPa"])))), 4)
-                if self.s0.lattice:
-                    nb = self.s0.n / self.s0.volume()
-                    r["a0_A"] = A.r(self.s0.lattice["a"] * (fit["V0_A3"] * nb) ** (1 / 3), 10)
-            return r
+            return self._analyse_eos(nm, meta, tg, state)
         if k == "vacancy":
-            ec = UNITS[u]["e_to_eV"]
-            Ep, Ev = tg["perfect"]["pe"] * ec, tg["vacancy"]["pe"] * ec
-            N = meta["n"]
-            r = {"E_f_eV": A.r(Ev - (N - 1) / N * Ep, 10), "E_perfect_eV": A.r(Ep, 12), "E_vacancy_eV": A.r(Ev, 12),
-                 "natoms": N, "removed_atom": meta["removed_atom"], "element": meta["element"], "relax": meta["relax"],
-                 "note": "constant volume; E_f = E(N-1) - (N-1)/N E(N)"}
-            if len(state.type_names) > 1:
-                r["note"] += "; for compounds this uses the mean energy per atom, not chemical potentials"
-            if N < 100:
-                self.warnings.append(f"{nm}: {N} atoms is small for a vacancy (use size >= 4x4x4 cells)")
-            return r
+            return self._analyse_vacancy(nm, meta, tg, state)
         if k == "surface":
-            A2 = meta["area_A2"]
-            eb = tg["bulk"]["pe"]
-            r = {"miller": meta["miller"], "orient": meta["orient"], "area_A2": A.r(A2, 10), "natoms": meta["n"],
-                 "thickness_A": A.r(meta["thickness_A"], 8), "vacuum_A": meta["vacuum"],
-                 "gamma_unrelaxed_J_m2": A.r(A.surface_energy(tg["slab_unrelaxed"]["pe"], eb, A2, u), 8)}
-            if "slab" in tg:
-                r["gamma_J_m2"] = A.r(A.surface_energy(tg["slab"]["pe"], eb, A2, u), 8)
-                r["gamma_eV_A2"] = A.r(r["gamma_J_m2"] / 16.02176634, 8)
-                if r["gamma_J_m2"] > r["gamma_unrelaxed_J_m2"] + 1e-6:
-                    self.warnings.append(f"{nm}: relaxed surface energy above the unrelaxed one")
-            else:
-                r["gamma_J_m2"] = r["gamma_unrelaxed_J_m2"]
-            return r
+            return self._analyse_surface(nm, meta, tg)
         if k == "thermal_expansion":
-            pts = []
-            n = state.n
-            blocks = [b for b in log["blocks"] if len(b["rows"]) > 5]
-            for j, T in enumerate(meta["T"]):
-                b = blocks[j]
-                sm = A.md_summary(b, meta | {"T": T, "T_end": T}, u, n, state.nmolecules(), state.total_mass())
-                V = sm["mean"]["volume_A3"]
-                f = (V / self.s0.volume()) ** (1 / 3)
-                a = self.s0.lattice["a"] * f if self.s0.lattice else f
-                pts.append({"T_K": T, "T_mean_K": sm["mean"]["T_K"], "volume_per_atom_A3": A.r(V / n, 10),
-                            "a_A": A.r(a, 10), "P_GPa": sm["mean"]["P_GPa"], "err_volume_A3": sm["err"].get("volume_A3")})
-            T = np.array([p["T_K"] for p in pts])
-            a = np.array([p["a_A"] for p in pts])
-            vv = np.array([p["volume_per_atom_A3"] for p in pts])
-            sa = np.polyfit(T, a, 1)[0]
-            sv = np.polyfit(T, vv, 1)[0]
-            r = {"points": pts, "alpha_linear_1_K": A.r(sa / np.mean(a), 6), "alpha_volume_1_K": A.r(sv / np.mean(vv), 6),
-                 "note": "classical MD: no quantum (zero-point) effects; linear fit over the temperatures"}
-            return r
+            return self._analyse_thermal_expansion(meta, log, state)
         return {}
+
+    def _analyse_minimize(self, sd: dict, nm: str, meta: dict, tg: dict, log: dict, state: System) -> dict:
+        u = self.units
+        t = tg["final"]
+        r = self.static_summary(t, state)
+        r.update(self.lattice_constants(t, state))
+        r["stop"] = log["stops"]
+        r["density_g_cm3"] = A.r(state.total_mass() / t["vol"] * AMU_A3_TO_G_CM3, 8)
+        if meta["cycles"]:
+            r["cycle_pressures_GPa"] = [A.r(tg[f"cycle{c + 1}"]["press"] * UNITS[u]["p_to_GPa"], 6)
+                                        for c in range(meta["cycles"])]
+            target = float(sd.get("P_bar", 0.0)) * 1e-4
+            dp = abs(r["pressure_GPa"] - target) if sd.get("box") == "iso" else max(
+                abs(-x - target) for x in r["stress_GPa"][:3])
+            r["pressure_error_GPa"] = A.r(dp, 4)
+            if dp > 0.01:
+                self.unreliable.append(f"{nm}: box relaxation ended {dp:.3g} GPa from the target pressure")
+            elif dp > 1e-4:
+                self.warnings.append(f"{nm}: box relaxation ended {dp:.2g} GPa from the target pressure")
+        if r["fmax_eV_A"] > 1e-3:
+            self.warnings.append(f"{nm}: largest force {r['fmax_eV_A']:.2g} eV/A after minimization "
+                                 f"(stop: {log['stops'][-1] if log['stops'] else '?'})")
+        if r["fmax_eV_A"] > 0.05:
+            self.unreliable.append(f"{nm}: minimization did not converge (largest force {r['fmax_eV_A']:.2g} eV/A)")
+        return r
+
+    def _analyse_md(self, sd: dict, nm: str, meta: dict, tg: dict, log: dict, state: System) -> dict:
+        k = sd["kind"]
+        blk = max(log["blocks"], key=lambda b: len(b["rows"]))
+        r = A.md_summary(blk, meta, self.units, state.n, state.nmolecules(), state.total_mass())
+        r["final"] = self.static_summary(tg["final"], state)
+        r["final"].update(self.lattice_constants(tg["final"], state))
+        mean, err = r["mean"], r["err"]
+        if self.s0.lattice and k == "npt":
+            f = (mean["volume_A3"] / self.s0.volume()) ** (1 / 3)
+            r["mean"]["a_A"] = A.r(self.s0.lattice["a"] * f, 10)
+        if k in ("nvt", "npt"):
+            Tt = 0.5 * (meta["T"] + meta["T_end"])
+            if abs(mean["T_K"] - Tt) > max(0.05 * Tt, 3 * (err["T_K"] or 0)):
+                self.warnings.append(f"{nm}: mean T {mean['T_K']:.4g} K vs target {Tt:g} K: equilibrate longer")
+        if k == "npt":
+            Pt = float(sd.get("P_bar", 0.0))
+            if err["P_bar"] and abs(mean["P_bar"] - Pt) > 4 * err["P_bar"] + 50:
+                self.warnings.append(f"{nm}: mean P {mean['P_bar']:.4g} bar vs target {Pt:g} bar (err "
+                                     f"{err['P_bar']:.2g}): run longer")
+        if k == "nve" and r.get("etotal_slope_eV_per_atom_ps") is not None:
+            d = abs(r["etotal_slope_eV_per_atom_ps"])
+            self.checks.setdefault("energy_drift", {})[nm] = {"eV_per_atom_ps": r["etotal_slope_eV_per_atom_ps"],
+                                                             "pass": d < 1e-3}
+            if d > 1e-3:
+                self.warnings.append(f"{nm}: total energy drifts {d:.2g} eV/atom/ps: smaller dt_fs")
+            if d > 1e-2:
+                self.unreliable.append(f"{nm}: energy not conserved ({d:.2g} eV/atom/ps)")
+        if "rdf" in meta:
+            f = log["dir"] / "rdf.txt"
+            r["rdf"] = A.rdf_summary(read_ave_vector(f) if f.is_file() else [], meta["rdf"])
+        for key in list(r["err"]):
+            if r["err"][key] is None:
+                r["err"].pop(key)
+        return r
+
+    def _analyse_elastic(self, nm: str, meta: dict, tg: dict) -> dict:
+        r = A.elastic_constants(tg, meta["strain"], self.units)
+        r["strain"] = meta["strain"]
+        r["relax"] = meta["relax"]
+        Cmax = max(abs(x) for row in r["C_GPa"] for x in row)
+        ok_sym = r["asymmetry_GPa"] <= 0.02 * Cmax + 0.05
+        chk = {"symmetry": ok_sym, "born_stable": r["born_stable"]}
+        P = r["reference_pressure_GPa"]
+        if abs(P) > 0.1:
+            self.warnings.append(f"{nm}: the cell is at {P:.3g} GPa: these are stress-strain coefficients at that "
+                                 "pressure (minimize with box: iso first for zero-pressure constants)")
+        if self.m["kind"] in ("lj", "morse", "buck", "coul") and not self.m["molecular"] and self.s0.lattice \
+                and self.s0.lattice["kind"] in ("fcc", "bcc", "sc", "rocksalt", "cscl") and abs(P) < 0.01 \
+                and not self.study["system"].get("substitute"):
+            c = r["cubic"]
+            chk["cauchy"] = {"C12_minus_C44_GPa": c["cauchy_C12_minus_C44_GPa"],
+                             "pass": abs(c["cauchy_C12_minus_C44_GPa"] - 2 * P) <= 1e-3 * c["C11_GPa"] + 1e-3}
+            if not chk["cauchy"]["pass"]:
+                self.unreliable.append(f"{nm}: pair potential breaks the Cauchy relation C12 = C44 (+2P)")
+        if not ok_sym:
+            self.warnings.append(f"{nm}: C is not symmetric to 2 % (asymmetry {r['asymmetry_GPa']:.3g} GPa): "
+                                 "relax the cell first or change strain")
+        self.checks[nm] = chk
+        return r
+
+    def _analyse_eos(self, nm: str, meta: dict, tg: dict, state: System) -> dict:
+        u = self.units
+        n = state.n
+        ec = UNITS[u]["e_to_eV"]
+        pts = [tg[f"v{j}"] for j in range(len(meta["scales"]))]
+        V = np.array([t["vol"] / n for t in pts])
+        E = np.array([t["pe"] * ec / n for t in pts])
+        P = np.array([t["press"] * UNITS[u]["p_to_GPa"] for t in pts])
+        fit = A.birch_murnaghan(V, E)
+        r = {"points": [{"V_per_atom_A3": A.r(v, 10), "E_per_atom_eV": A.r(e, 12), "P_GPa": A.r(p, 8)}
+                        for v, e, p in zip(V, E, P)], **{k2: v for k2, v in fit.items() if k2 != "P_fit_GPa"}}
+        chk = A.work_check(np.array(meta["scales"]), V, E, P, 2 * getattr(self, "kspace_tolE", 0.0))
+        self.checks[nm] = chk
+        if not chk["pass"]:
+            self.unreliable.append(f"{nm}: the energy change between volumes differs from the work of LAMMPS's "
+                                   f"pressure (-integral P dV) by {chk['max_rel_mismatch']:.2g} of the curve's span: "
+                                   "energy jumps at the cutoff (use shift: true or a longer cutoff) or an "
+                                   "inconsistent virial")
+        elif not chk["smooth"]:
+            self.warnings.append(f"{nm}: pressure has kinks ({chk['max_rel_mismatch']:.2g} of the span between "
+                                 "energy and -integral P dV): neighbour shells cross a cutoff where forces are not "
+                                 "zero; B0' is less certain (use a smaller strain)")
+        if fit.get("ok"):
+            r["fit_max_pressure_error_GPa"] = A.r(float(np.max(np.abs(P - np.array(fit["P_fit_GPa"])))), 4)
+            if self.s0.lattice:
+                nb = self.s0.n / self.s0.volume()
+                r["a0_A"] = A.r(self.s0.lattice["a"] * (fit["V0_A3"] * nb) ** (1 / 3), 10)
+        return r
+
+    def _analyse_vacancy(self, nm: str, meta: dict, tg: dict, state: System) -> dict:
+        ec = UNITS[self.units]["e_to_eV"]
+        Ep, Ev = tg["perfect"]["pe"] * ec, tg["vacancy"]["pe"] * ec
+        N = meta["n"]
+        r = {"E_f_eV": A.r(Ev - (N - 1) / N * Ep, 10), "E_perfect_eV": A.r(Ep, 12), "E_vacancy_eV": A.r(Ev, 12),
+             "natoms": N, "removed_atom": meta["removed_atom"], "element": meta["element"], "relax": meta["relax"],
+             "note": "constant volume; E_f = E(N-1) - (N-1)/N E(N)"}
+        if len(state.type_names) > 1:
+            r["note"] += "; for compounds this uses the mean energy per atom, not chemical potentials"
+        if N < 100:
+            self.warnings.append(f"{nm}: {N} atoms is small for a vacancy (use size >= 4x4x4 cells)")
+        return r
+
+    def _analyse_surface(self, nm: str, meta: dict, tg: dict) -> dict:
+        u = self.units
+        A2 = meta["area_A2"]
+        eb = tg["bulk"]["pe"]
+        r = {"miller": meta["miller"], "orient": meta["orient"], "area_A2": A.r(A2, 10), "natoms": meta["n"],
+             "thickness_A": A.r(meta["thickness_A"], 8), "vacuum_A": meta["vacuum"],
+             "gamma_unrelaxed_J_m2": A.r(A.surface_energy(tg["slab_unrelaxed"]["pe"], eb, A2, u), 8)}
+        if "slab" in tg:
+            r["gamma_J_m2"] = A.r(A.surface_energy(tg["slab"]["pe"], eb, A2, u), 8)
+            r["gamma_eV_A2"] = A.r(r["gamma_J_m2"] / 16.02176634, 8)
+            if r["gamma_J_m2"] > r["gamma_unrelaxed_J_m2"] + 1e-6:
+                self.warnings.append(f"{nm}: relaxed surface energy above the unrelaxed one")
+        else:
+            r["gamma_J_m2"] = r["gamma_unrelaxed_J_m2"]
+        return r
+
+    def _analyse_thermal_expansion(self, meta: dict, log: dict, state: System) -> dict:
+        pts = []
+        n = state.n
+        blocks = [b for b in log["blocks"] if len(b["rows"]) > 5]
+        for j, T in enumerate(meta["T"]):
+            b = blocks[j]
+            sm = A.md_summary(b, meta | {"T": T, "T_end": T}, self.units, n, state.nmolecules(), state.total_mass())
+            V = sm["mean"]["volume_A3"]
+            f = (V / self.s0.volume()) ** (1 / 3)
+            a = self.s0.lattice["a"] * f if self.s0.lattice else f
+            pts.append({"T_K": T, "T_mean_K": sm["mean"]["T_K"], "volume_per_atom_A3": A.r(V / n, 10),
+                        "a_A": A.r(a, 10), "P_GPa": sm["mean"]["P_GPa"], "err_volume_A3": sm["err"].get("volume_A3")})
+        T = np.array([p["T_K"] for p in pts])
+        a = np.array([p["a_A"] for p in pts])
+        vv = np.array([p["volume_per_atom_A3"] for p in pts])
+        sa = np.polyfit(T, a, 1)[0]
+        sv = np.polyfit(T, vv, 1)[0]
+        return {"points": pts, "alpha_linear_1_K": A.r(sa / np.mean(a), 6), "alpha_volume_1_K": A.r(sv / np.mean(vv), 6),
+                "note": "classical MD: no quantum (zero-point) effects; linear fit over the temperatures"}
 
     def feat_material(self, res: dict, state: System) -> dict | None:
         if self.m["molecular"]:
