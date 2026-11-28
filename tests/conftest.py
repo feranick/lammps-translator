@@ -1,6 +1,6 @@
 """Test isolation: the machine's config/env (LMPT_EXECUTOR, LMPT_PROCS, LMPT_SLURM_*, caps) must not change what
 the tests see, and no test may submit real SLURM jobs; $USER is set (squeue -u, job listings), and the server's
-worker pool is stopped when the session ends (else Pool.__del__ complains at exit). Version: 2026.11.09.6"""
+worker pool is stopped when the session ends (else Pool.__del__ complains at exit)."""
 import os
 
 import pytest

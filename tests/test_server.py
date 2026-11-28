@@ -1,5 +1,5 @@
 """MCP server behaviour: stale servers after a deploy (llm-translators docs/SHARED.md) and tools that return
-within wait_s. Version: 2026.11.18.3
+within wait_s.
 
 2026.11.09.4: the stale handling is llmt-runtime's server.Server (stale.GUARD); the tests set its package folder,
 state, busy() and exit instead of stale.STATE['pkg'], stale.pool_busy and stale._exit_soon."""

@@ -1,7 +1,6 @@
 """lmpt on llmt-runtime: the shared pieces are the runtime's, configured for lmpt (2026.11.09.1, phase 1: workers, out
 of memory, ended_state, versions; a LAMMPS run killed for memory is out of memory, not timed out. 2026.11.09.3, phase
 2: the SLURM layer, with lmpt's sizing as hooks. 2026.11.09.4, phase 3: the MCP server's common code, stale.GUARD).
-Version: 2026.11.18.1
 """
 import asyncio
 import json

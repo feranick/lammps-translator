@@ -2,4 +2,4 @@
 
 Author: Nicola Ferralis <ferralis@generalflash.com>
 """
-__version__ = "2026.11.28.3"
+__version__ = "2026.11.28.4"

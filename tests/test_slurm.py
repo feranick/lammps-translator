@@ -1,6 +1,6 @@
 """SLURM executor tests with llmt-runtime's fake sbatch/squeue/scancel/sacct/sinfo/scontrol
 (llmt_runtime.testing.fake_slurm; lmpt's own tests/fakeslurm.py until 2026.11.09.2, its file knobs now the merged
-fake's FAKE_* variables and job records). Version: 2026.11.18.2
+fake's FAKE_* variables and job records).
 They run anywhere; with LAMMPS (set LMPT_LMP, or lmp on the PATH) the jobs also compute real results."""
 import json
 import os
