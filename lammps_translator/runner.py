@@ -79,6 +79,7 @@ class Study:
         self.unreliable: list[str] = []
         self.t_start = time.time()
         self.lmp_seconds = 0.0
+        self.phases: dict[str, float] = {}
         self.res: dict = {"ok": False, "name": name, "translator": __version__}
         self.res["execution"] = {"executor": "local", "slurm_job": None, "procs_requested": procs, "procs_used": procs,
                                  "mpi": None}
@@ -159,20 +160,16 @@ class Study:
     def run(self) -> dict:
         st = self.study
         res = self.res
+        t0 = time.perf_counter()
         self.prepare()
+        self.phases["prepare"] = round(time.perf_counter() - t0, 3)
         res["structure"] = structure_info(self.s0)
         res["units"] = self.units
         info = lmp_info()
-        from .executor import atoms_per_rank, node_cores
-        cap = max(1, -(-self.s0.n // atoms_per_rank()))
-        if self.procs > cap:
-            self.warnings.append(f"{self.procs} ranks asked for {self.s0.n} atoms: ran on {cap} "
-                                 f"(LMPT_ATOMS_PER_RANK = {atoms_per_rank()})")
-            self.procs = cap
+        from .executor import cap_ranks, node_cores
         cores = None if os.environ.get("SLURM_NTASKS") else node_cores()
-        if cores and self.procs > cores:
-            self.warnings.append(f"{self.procs} ranks asked for, this node has {cores} cores: ran on {cores}")
-            self.procs = cores
+        self.procs, cap_warnings = cap_ranks(self.procs, self.s0.n, cores)
+        self.warnings.extend(cap_warnings)
         res["execution"]["procs_used"] = self.procs
         res["lammps"] = {"version": info.get("version"), "exe": info.get("exe"), "procs": self.procs}
         if self.procs > 1:
@@ -193,12 +190,16 @@ class Study:
         self.plan = plan
         self.progress(0, plan)
         # setup + reference check
+        t0 = time.perf_counter()
         su = D.setup(self.ctx, "../initial.data")
         log = self.run_input("00_setup", su["input"])
         tg = tag_dict(log)
         self.iso = {self.s0.type_names[k - 1]: tg[f"iso{k}"]["pe"] for k in su["meta"]["iso_types"] if f"iso{k}" in tg}
         res["initial"] = self.static_summary(tg["initial"], self.s0)
+        self.phases["setup"] = round(time.perf_counter() - t0, 3)
+        t0 = time.perf_counter()
         self.reference_check(tg["initial"], self.folder / "00_setup" / "forces0.dump")
+        self.phases["refcalc"] = round(time.perf_counter() - t0, 3)
         d_l, d_o = float(tg["initial"].get("density", 0.0)), self.s0.density()
         self.checks["masses"] = {"density_lammps_g_cm3": A.r(d_l, 10), "density_ours_g_cm3": A.r(d_o, 10),
                                  "pass": abs(d_l - d_o) <= 1e-6 * d_o}
@@ -207,6 +208,7 @@ class Study:
                                  "sets other masses")
         state = self.s0
         state_file = "../initial.data"
+        t0 = time.perf_counter()
         for i, (sd, nm) in enumerate(zip(st["stages"], self.names)):
             sid = plan[i + 1]["id"]
             self.check_cancel()
@@ -218,6 +220,7 @@ class Study:
             if out.get("writes_state"):
                 state = self.read_state(self.folder / sid / "state.data", state)
                 state_file = f"../{sid}/state.data"
+        self.phases["stages"] = round(time.perf_counter() - t0, 3)
         res["final"] = structure_info(state)
         fm = self.feat_material(res, state)
         if fm:
@@ -559,8 +562,8 @@ def finish(res: dict, st: Study, folder: Path, name: str, study: dict) -> dict:
     res["reliable"] = bool(res.get("ok")) and not st.unreliable
     if st.unreliable:
         res["unreliable_because"] = st.unreliable
-    res["seconds"] = {"lammps": round(st.lmp_seconds, 3), "wall": round(time.time() - st.t_start, 3)}
     # standalone rerun script and archive
+    t_arc = time.perf_counter()
     stages = sorted(p.name for p in folder.iterdir() if p.is_dir() and p.name[:2].isdigit())
     sh = ["#!/bin/sh", "# reruns this study's LAMMPS inputs in order (lammps-translator " + __version__ + ")",
           'LMP="${LMP:-lmp}"', "set -e", 'cd "$(dirname "$0")"']
@@ -575,6 +578,9 @@ def finish(res: dict, st: Study, folder: Path, name: str, study: dict) -> dict:
                     tf.add(p, arcname=str(Path(name) / p.relative_to(folder)))
     except OSError:
         tgz = None
+    st.phases["archive"] = round(time.perf_counter() - t_arc, 3)
+    res["seconds"] = {"lammps": round(st.lmp_seconds, 3), "wall": round(time.time() - st.t_start, 3),
+                      "phases": dict(st.phases)}
     res["files"] = {"folder": str(folder), "archive": str(tgz) if tgz else None, "run_all": str(folder / "run_all.sh"),
                     "inputs": [str(folder / s / "in.lammps") for s in stages],
                     "final_state": next((str(folder / s / "state.data") for s in reversed(stages)

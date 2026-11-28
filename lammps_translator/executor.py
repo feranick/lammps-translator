@@ -176,17 +176,29 @@ def atoms_per_rank() -> int:
         return 2000
 
 
+def cap_ranks(requested: int, natoms: int | None, cores: int | None = None) -> tuple[int, list[str]]:
+    """Single source of truth for rank capping: atoms / LMPT_ATOMS_PER_RANK, then physical cores.
+    Returns (procs_used, warnings)."""
+    p = max(1, int(requested))
+    warnings: list[str] = []
+    if natoms:
+        apr = atoms_per_rank()
+        cap = max(1, -(-int(natoms) // apr))
+        if p > cap:
+            warnings.append(f"{p} ranks asked for {natoms} atoms: ran on {cap} (LMPT_ATOMS_PER_RANK = {apr})")
+            p = cap
+    if cores and p > cores:
+        warnings.append(f"{p} ranks asked for, this node has {cores} cores: ran on {cores}")
+        p = cores
+    return max(1, p), warnings
+
+
 def ranks_for(study: dict, natoms: int | None) -> int:
     """The size cap: min(procs, ceil(atoms / LMPT_ATOMS_PER_RANK), this node's physical cores); procs (capped at
     the cores) when the atoms are not known. Jobs ask for one rank per core (--ntasks-per-core=1). The runtime's
     hooks.procs."""
-    p = procs_of(study)
-    cores = node_cores()
-    if cores:
-        p = min(p, cores)
-    if not natoms:
-        return max(1, p)
-    return max(1, min(p, int(math.ceil(natoms / float(atoms_per_rank())))))
+    used, _ = cap_ranks(procs_of(study), natoms, node_cores())
+    return used
 
 
 def queue_of(study: dict | None) -> bool | None:
@@ -266,20 +278,28 @@ def job_mem(procs: int, natoms: int | None, study: dict | None = None) -> str | 
     return f"{_auto_mem_mb(procs, natoms)}M"
 
 
+def _args_mem_spec() -> tuple[str, str] | None:
+    """First (--mem | --mem-per-cpu, value) option in LMPT_SLURM_ARGS (handles both --mem=8G and --mem 8G)."""
+    toks = slurm_args_tokens()
+    for i, t in enumerate(toks):
+        k = t.split("=", 1)[0]
+        if k in ("--mem", "--mem-per-cpu"):
+            val = t.split("=", 1)[1] if "=" in t else (toks[i + 1] if i + 1 < len(toks) else "")
+            return k, val
+    return None
+
+
 def mem_mb_for(procs: int, natoms: int | None, study: dict | None = None) -> int:
     """The memory a study's job reserves, in MB: run.mem, else a --mem / --mem-per-cpu in LMPT_SLURM_ARGS, else
     LMPT_SLURM_MEM (a size, or auto: from ranks and atoms; with none, the auto value as what it needs)."""
     m = job_mem(procs, natoms, study)
     if m is None:
-        for t in slurm_args_tokens():
-            if t.startswith("--mem-per-cpu="):
-                v = parse_mem_mb(t.split("=", 1)[1])
-                if v:
-                    return int(math.ceil(v * procs))
-            elif t.startswith("--mem="):
-                v = parse_mem_mb(t.split("=", 1)[1])
-                if v:
-                    return int(math.ceil(v))
+        spec = _args_mem_spec()
+        if spec is not None:
+            k, val = spec
+            v = parse_mem_mb(val)
+            if v:
+                return int(math.ceil(v * procs)) if k == "--mem-per-cpu" else int(math.ceil(v))
         return _auto_mem_mb(procs, natoms, cap=False)
     v = parse_mem_mb(m)
     return int(math.ceil(v)) if v else 2048
@@ -296,12 +316,8 @@ def sizing(study: dict) -> dict:
 
 def _args_mem_text() -> str | None:
     """The --mem / --mem-per-cpu option of LMPT_SLURM_ARGS as written ('--mem=8G'), else None."""
-    toks = slurm_args_tokens()
-    for i, t in enumerate(toks):
-        k = t.split("=", 1)[0]
-        if k in ("--mem", "--mem-per-cpu"):
-            return t if "=" in t else f"{t}={toks[i + 1] if i + 1 < len(toks) else ''}"
-    return None
+    spec = _args_mem_spec()
+    return f"{spec[0]}={spec[1]}" if spec is not None else None
 
 
 def _mem_status() -> str:
@@ -322,11 +338,12 @@ def status() -> dict:
     warning?}, time_factor / time_min_min with time 'estimate', error when sbatch is missing) and llmt-runtime's
     version (runtime). 'time' is LMPT_SLURM_TIME as read (timeout, estimate, max or minutes)."""
     ts = time_mode()
+    keys_str = ", ".join(RUN_KEYS)
     out = {"kind": kind(), "sbatch": sbatch_path(), "min_minutes": min_minutes(), "procs": default_procs(),
            "time_limit_min": time_limit_min(), "time": ts, "mem": _mem_status(),
            "slurm_args": RT.env("SLURM_ARGS", ""), "workers": int(os.environ.get("LMPT_WORKERS", "2")),
            "timeout_s": timeout_s(), "atoms_per_rank": atoms_per_rank(), "caps": caps(),
-           "run_keys": "a study's run {timeout_s, mem, procs, queue} overrides these for itself, within caps"}
+           "run_keys": f"a study's run {{{keys_str}}} overrides these for itself, within caps"}
     out["runtime"] = RT.runtime_version          # llmt-runtime's version (machines() and llmt status show it)
     plan = node_plan()
     out["node"] = {k: plan.get(k) for k in ("setting", "nodelist", "cluster_nodes", "this_node")}
