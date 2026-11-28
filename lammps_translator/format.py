@@ -1,12 +1,11 @@
 """format.py — the study format (what an LLM reads first) and static validation with fixable messages.
-Version: 2026.11.18.1
 """
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 from .data import LATTICE_DOC, LATTICES, MASSES, MOLECULES
+from .io_util import is_num
 
 ANALYTIC_STYLES = ("lj", "morse", "buck", "coul")
 FILE_STYLES = ("eam", "eam/alloy", "eam/fs", "adp", "tersoff", "tersoff/mod", "tersoff/zbl", "sw", "meam",
@@ -154,8 +153,7 @@ def study_format() -> dict:
 
 
 # ----------------------------------------------------------------------------------------------- validation
-def _num(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+_num = is_num
 
 
 def _pos(x) -> bool:
@@ -397,7 +395,7 @@ def _check_forcefield(ff, study, E, W):
         E.append("forcefield.cutoff: positive, A")
 
 
-def _check_stage(i, st, study, E, W, names):
+def _check_stage(i, st, study, E, W):
     where = f"stages[{i}]"
     if not isinstance(st, dict) or st.get("kind") not in STAGE_KINDS:
         E.append(f"{where}.kind: one of {list(STAGE_KINDS)}"); return
@@ -533,9 +531,8 @@ def validate_study(study) -> dict:
     if not (isinstance(stages, list) and stages):
         E.append("stages: a non-empty list, e.g. [{kind: minimize, box: iso}, {kind: elastic}]")
     else:
-        names = set()
         for i, st in enumerate(stages):
-            _check_stage(i, st, study, E, W, names)
+            _check_stage(i, st, study, E, W)
         if mol and isinstance(stages[0], dict) and stages[0].get("kind") in MD_KINDS and "molecules" in s:
             W.append("stages[0]: packed molecules may overlap; start with {kind: minimize}")
     tail = (study.get("forcefield") or {}).get("tail", True) if mol else (study.get("potential") or {}).get("tail", False)

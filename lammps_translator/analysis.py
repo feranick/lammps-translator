@@ -1,6 +1,5 @@
 """analysis.py — numbers from LAMMPS output: stresses, elastic constants and moduli, Birch-Murnaghan fits,
 MD averages with block errors, diffusion, RDF peaks.
-Version: 2026.11.7.1
 """
 from __future__ import annotations
 
@@ -151,7 +150,7 @@ def md_summary(block: dict, meta: dict, units: str, natoms: int, nmol: int, mass
     if meta.get("msd") and "c_msd[4]" in cols:
         t = (step - step[0]) * meta["dt_ps"]
         msd = R[:, cols.index("c_msd[4]")]
-        a, b = np.polyfit(t[sel], msd[sel], 1)
+        a, _ = np.polyfit(t[sel], msd[sel], 1)
         D = a / 6.0
         out["msd"] = {"D_A2_ps": r(D, 8), "D_m2_s": r(D * 1e-8, 8), "D_cm2_s": r(D * 1e-4, 8),
                       "final_A2": r(msd[-1], 8),

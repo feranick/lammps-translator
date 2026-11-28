@@ -1,6 +1,5 @@
 """stale.py — the MCP server's guard: llmt-runtime's Server for lmpt (stale servers after a deploy, llm-translators
 docs/SHARED.md; the tool wrapper; the server's log; signals).
-Version: 2026.11.09.4
 
     GUARD              llmt_runtime.server.Server(RT, api.__file__, busy=pool_busy, shutdown=stop_workers)
     pool_busy()        studies running in this process's worker pool (they would die with it)
@@ -32,8 +31,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from llmt_runtime.server import STALE_MARK, Server, stale_reason  # noqa: F401 (the former names)
+from llmt_runtime import server as _rt_server
+from llmt_runtime.server import Server
 from llmt_runtime.workers import stop_pool
+
+STALE_MARK = _rt_server.STALE_MARK
+stale_reason = _rt_server.stale_reason
 
 from . import api
 from .runtime import RT

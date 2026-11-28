@@ -1,5 +1,4 @@
 """runtime.py — lmpt's llmt-runtime: the executor code the translators share, with lmpt's settings and hooks.
-Version: 2026.11.09.4
 
     RT                 llmt_runtime.Runtime for lmpt (LMPT_ settings, the `lmpt` CLI, MPI: --ntasks)
     RUNTIME_VERSION    llmt-runtime's version (tool_status().executor.runtime)
@@ -20,21 +19,20 @@ The hooks are small wrappers that import executor and api when called: executor 
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from llmt_runtime import Hooks, Runtime
-from llmt_runtime import __version__ as RUNTIME_VERSION  # noqa: F401
+from llmt_runtime import __version__ as RUNTIME_VERSION
 
 from . import __version__
+from .io_util import read_json
+
+__all__ = ["RT", "RUNTIME_VERSION", "oom_advice"]
 
 
 def oom_advice(folder: Path) -> str:
     """Why and what to ask for when SLURM killed a study's job for memory: the job's --mem and ranks (job.json)."""
-    try:
-        job = json.loads((Path(folder) / "job.json").read_text())
-    except (OSError, ValueError):
-        job = {}
+    job = read_json(Path(folder) / "job.json", default={})
     n, mem = int(job.get("procs") or 1), job.get("mem")
     had = f" ({mem} with {n} rank{'s' if n != 1 else ''})" if mem else ""
     atoms = f" for {int(job['natoms']):,} atoms" if job.get("natoms") else ""

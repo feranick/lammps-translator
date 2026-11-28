@@ -1,5 +1,4 @@
 """api.py — what other programs and the MCP server call. JSON in, JSON out.
-Version: 2026.11.18.3
 
     study_format()                   the study format, for the caller to read
     validate(studies)                static checks (builds the structures, finds potential files; no LAMMPS run)
@@ -31,7 +30,6 @@ submission budget (60 % of the wait) is taken of what is left; outside a call (t
 from __future__ import annotations
 
 import base64
-import json
 import os
 import threading
 import time
@@ -39,11 +37,14 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from llmt_runtime import requests as _rt_requests
+
 from . import __version__
 from . import executor as X
 from .format import study_format as _format
 from .format import validate as _validate
 from .format import validate_study
+from .io_util import read_json, write_json
 
 
 def out_root() -> Path:
@@ -122,7 +123,7 @@ class _Pool:
 _POOL = _Pool()
 
 
-from llmt_runtime.requests import REQUEST_NAME  # noqa: E402,F401 (run_<id>: the router names requests)
+REQUEST_NAME = _rt_requests.REQUEST_NAME  # run_<id>: the router names requests
 
 # How work that outlives a call starts: None, a plain thread; the MCP server sets llmt-runtime's
 # Server.start_background (mcp_server.serve), which counts it as busy until it ends, so a stale exit waits for it
@@ -170,9 +171,8 @@ def progress(d: Path) -> dict:
     pf = d / "progress.json"
     if not pf.is_file():
         return {"stage": "queued" if not d.exists() or not any(d.iterdir()) else "building"}
-    try:
-        p = json.loads(pf.read_text())
-    except (OSError, json.JSONDecodeError):
+    p = read_json(pf, default=None)
+    if p is None:
         return {"stage": "running"}
     i, plan = p["current"], p["stages"]
     cur = plan[i]
@@ -213,7 +213,7 @@ def _local_state(folder: Path, name: str) -> dict:
 
 
 def _collect(folder: Path) -> dict:
-    meta = json.loads((folder / "request.json").read_text())
+    meta = read_json(folder / "request.json")
     handles = _POOL.jobs.get(str(folder), {})
     where = meta.get("executor", {})
     out, pending, prog = dict(meta.get("invalid", {})), [], {}
@@ -235,11 +235,10 @@ def _collect(folder: Path) -> dict:
         f = folder / name / f"{name}.json"
         h = handles.get(name)
         if f.is_file() and (h is None or h.ready()):
-            try:
-                out[name] = json.loads(f.read_text())
+            loaded = read_json(f, default=None)
+            if loaded is not None:
+                out[name] = loaded
                 continue
-            except json.JSONDecodeError:
-                pass
         if h is not None and h.ready():
             try:
                 out[name] = h.get()
@@ -285,7 +284,7 @@ def start(studies: dict, prefix: str = "run", extra: dict | None = None, budget_
     thread (their studies show as queued, 'submitting'), so a tool call returns in time."""
     t0 = time.time()
     folder = _request_dir(prefix, request_name)
-    (folder / "studies.json").write_text(json.dumps(studies, indent=1))
+    write_json(folder / "studies.json", studies, indent=1)
     invalid, jobs, where, est, natoms = {}, [], {}, {}, {}
     if not isinstance(studies, dict):
         studies = {}
@@ -390,7 +389,7 @@ def run_one(request: str, name: str) -> int:
     from .runner import run_study
 
     folder = Path(request).expanduser()
-    meta = json.loads((folder / "request.json").read_text())
+    meta = read_json(folder / "request.json")
     study = meta["studies"][name]
     procs = int(os.environ.get("SLURM_NTASKS") or 0) or X.procs_of(study)
     job = J.read_job(folder / name)
@@ -421,9 +420,8 @@ def jobs(limit: int = 20, active: bool = False) -> dict:
     q = X.queue()
     out = []
     for d in reqs:
-        try:
-            meta = json.loads((d / "request.json").read_text())
-        except (OSError, json.JSONDecodeError):
+        meta = read_json(d / "request.json", default=None)
+        if meta is None:
             continue
         left = S.remaining()            # within an MCP call's deadline (llmt-runtime's), a request not checked says so
         if left is not None and left < 5:
@@ -464,7 +462,7 @@ def cancel(request: str, names: list[str] | None = None) -> dict:
     folder = Path(request).expanduser()
     if not (folder / "request.json").is_file():
         return {"error": f"no request {folder}"}
-    meta = json.loads((folder / "request.json").read_text())
+    meta = read_json(folder / "request.json")
     names = names or meta["names"]
     where = meta.get("executor", {})
     out = {}
@@ -538,7 +536,7 @@ def bench_status(bench: str, wait: float | None = None) -> dict:
     folder = Path(bench).expanduser()
     if not (folder / "request.json").is_file():
         return {"error": f"no benchmark request {folder}"}
-    meta = json.loads((folder / "request.json").read_text())
+    meta = read_json(folder / "request.json")
     t_end = time.time() + _within_call(1e9 if wait is None else max(0.0, float(wait)))
     while True:
         res = _collect(folder)
@@ -570,7 +568,7 @@ def _bench_out(folder: Path, r: dict, ver: dict | None = None) -> dict:
     failed = [k for k, v in r.items() if v.get("passed") is False or v.get("ok") is False]
     out = {"request": str(folder), **(ver or {"translator": __version__}), "passed": passed, "failed": failed,
            "skipped": [k for k, v in r.items() if "skipped" in v], "cases": r}
-    (folder / "bench.json").write_text(json.dumps(out, indent=1, default=float))
+    write_json(folder / "bench.json", out, indent=1, default=float)
     return out
 
 

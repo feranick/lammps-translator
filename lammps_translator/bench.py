@@ -1,18 +1,17 @@
 """bench.py — benchmark studies with known answers (closed forms, lattice sums, published values).
-Version: 2026.11.09.4
 
 Default cases take seconds; 'slow' ones run only by name. 'chain_feat_cantilever' needs fea-translator
 (and CalculiX) in the same environment and is skipped otherwise.
 """
 from __future__ import annotations
 
-import json
 import math
 import time
 from pathlib import Path
 
 import numpy as np
 
+from .io_util import read_json, write_json
 from .runner import run_study
 
 MADELUNG = {"rocksalt": 1.747564594633182, "cscl": 1.762674773070988}   # referred to the nearest-neighbour distance
@@ -224,7 +223,7 @@ def _chain_async(res: dict, folder: Path, case_dir: Path) -> dict | None:
     call that evaluates it returns at once. None while it runs."""
     f = case_dir / "feat_chain.json"
     if f.is_file():
-        return json.loads(f.read_text())
+        return read_json(f)
     key = str(f)
     if key not in _CHAIN_RUNNING:
         _CHAIN_RUNNING.add(key)
@@ -235,9 +234,7 @@ def _chain_async(res: dict, folder: Path, case_dir: Path) -> dict | None:
             except Exception as exc:  # noqa: BLE001
                 out = {"why": f"fea-translator chain failed: {exc}"}
             case_dir.mkdir(parents=True, exist_ok=True)
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps(out, default=float))
-            tmp.replace(f)
+            write_json(f, out, indent=None, default=float)
             _CHAIN_RUNNING.discard(key)
         # api.background: in a server through its guard (a stale exit waits for the chain), else a daemon thread
         from . import api

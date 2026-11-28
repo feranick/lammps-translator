@@ -1,5 +1,4 @@
 """executor.py — where studies run: the local worker pool or SLURM jobs (llm-translators docs/EXECUTION.md).
-Version: 2026.11.18.1
 
 2026.11.09.4: queued_note / print_queued_note, what `lmpt run` and `lmpt bench` say when interrupted while waiting for
 SLURM jobs (the job ids still queued and how to cancel them; nothing is cancelled).
@@ -66,6 +65,7 @@ from pathlib import Path
 from llmt_runtime import jobs as J
 from llmt_runtime import slurm as S
 
+from .io_util import read_json
 from .runtime import RT
 
 CLI = "lmpt"
@@ -640,10 +640,7 @@ def _cancelled(d: Path) -> str | None:
     f = d / RT.cancel_file
     if not f.is_file():
         return None
-    try:
-        c = json.loads(f.read_text())
-    except (OSError, ValueError):
-        c = None
+    c = read_json(f, default=None)
     if not isinstance(c, dict):
         at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(c)) if isinstance(c, (int, float)) else "?"
         c = {"by": "cancel()", "at": at}
@@ -687,15 +684,12 @@ def study_state(request: Path, name: str, q: dict | None) -> dict:
     job = J.read_job(d)
     jid = str(job.get("job_id") or "")
     if f.is_file():
-        try:
-            return {"state": "done", "job_id": jid, "result": json.loads(f.read_text())}
-        except json.JSONDecodeError:
-            pass
+        loaded = read_json(f, default=None)
+        if loaded is not None:
+            return {"state": "done", "job_id": jid, "result": loaded}
     if not jid:
-        try:
-            age = time.time() - json.loads((request / "request.json").read_text()).get("started", 0)
-        except (OSError, json.JSONDecodeError):
-            age = 1e9
+        req = read_json(request / "request.json", default=None)
+        age = time.time() - req.get("started", 0) if isinstance(req, dict) else 1e9
         if age < 600:
             return {"state": "queued", "reason": "submitting"}
         return {"state": "failed", "why": "no job.json and no result (submission did not finish?)"}
@@ -722,10 +716,9 @@ def study_state(request: Path, name: str, q: dict | None) -> dict:
         return out
     # not in the queue, or listed in a final state: the result may have appeared just now
     if f.is_file():
-        try:
-            return {"state": "done", "job_id": jid, "result": json.loads(f.read_text())}
-        except json.JSONDecodeError:
-            pass
+        loaded = read_json(f, default=None)
+        if loaded is not None:
+            return {"state": "done", "job_id": jid, "result": loaded}
     return {"job_id": jid, **ended_state(d, jid, listed=qi["state"] if qi is not None else None)}
 
 
@@ -767,10 +760,9 @@ def queued_note(request: Path) -> str | None:
     command, and their results are collected later. None when no job of the request is left in the queue. (As
     cfd-translator's executor.queued_note, 2026.11.09.4.)"""
     request = Path(request)
-    try:
-        names = json.loads((request / "request.json").read_text()).get("names", [])
-    except (OSError, ValueError):
-        names = [p.name for p in request.iterdir() if (p / "job.json").is_file()] if request.is_dir() else []
+    req = read_json(request / "request.json", default=None)
+    names = req.get("names", []) if isinstance(req, dict) else (
+        [p.name for p in request.iterdir() if (p / "job.json").is_file()] if request.is_dir() else [])
     ids = []
     for n in names:
         if not (request / n / f"{n}.json").is_file():

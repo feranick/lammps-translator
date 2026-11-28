@@ -1,5 +1,4 @@
 """workers.py — lmpt's worker processes end with the server that started them (from llmt-runtime).
-Version: 2026.11.09.1
 
     watch_parent(ppid)   initializer of the study pool (api._Pool): a daemon thread ends the worker, and the LAMMPS
                          process groups it started (lammps.kill_all), when its parent (or the server ppid) is gone;

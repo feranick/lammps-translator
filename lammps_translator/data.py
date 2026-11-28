@@ -1,5 +1,4 @@
 """data.py — tables: element masses, lattices, built-in molecules (with their force fields), unit constants.
-Version: 2026.11.7.1
 """
 from __future__ import annotations
 

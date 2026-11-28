@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lammps-translator"
-version = "2026.11.18.3"
+dynamic = ["version"]      # from lammps_translator/__init__.py: the one place it is set
 description = "Atomistic studies (structure, potential, ordered stages) -> LAMMPS inputs and checked results; CLI, API and MCP server"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,3 +25,6 @@ lmpt-mcp = "lammps_translator.mcp_server:main"
 
 [tool.setuptools]
 packages = ["lammps_translator"]
+
+[tool.setuptools.dynamic]
+version = { attr = "lammps_translator.__version__" }

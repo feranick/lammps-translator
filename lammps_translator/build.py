@@ -1,5 +1,4 @@
 """build.py — builds the atoms of a study (lattices, packed molecules, data files), writes and reads LAMMPS data files.
-Version: 2026.11.7.1
 
 Atom positions, types, charges and topology are computed here, not by LAMMPS (lattice, create_atoms), so the
 translator knows every atom and the reference implementation can check LAMMPS's numbers.
@@ -113,7 +112,6 @@ def oriented_cell(system: dict, orient: dict | None):
         vecs.append(v / 2.0 if _is_translation((v / 2.0) % 1.0, bfrac, sites) else v)
     T = np.array(vecs)                      # rows: periodic vectors in units of a
     L = np.linalg.norm(T, axis=1) * a
-    R = T / np.linalg.norm(T, axis=1)[:, None]   # rotation: crystal -> box frame
     nexp = abs(np.linalg.det(T)) * len(basis)
     nexp_i = int(round(nexp))
     if abs(nexp - nexp_i) > 1e-6:

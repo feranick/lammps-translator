@@ -1,24 +1,22 @@
 """results.py — tolerant readers of LAMMPS output: log files (thermo blocks, LMPT tagged lines, errors, warnings,
 minimizer stops), dump files, fix ave/time vector files.
-Version: 2026.11.7.1
 """
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 
 import numpy as np
 
+from .io_util import to_float
 
 THERMO_NAMES = {"Step": "step", "Temp": "temp", "PotEng": "pe", "KinEng": "ke", "TotEng": "etotal",
                 "Press": "press", "Volume": "vol", "Density": "density"}
 
 
 def _float(t: str):
-    try:
-        return float(t)
-    except ValueError:
-        return None
+    return to_float(t, finite=False)
 
 
 def read_log(path: Path) -> dict:
@@ -89,7 +87,12 @@ def read_dump(path: Path) -> dict:
     for i, ln in enumerate(lines):
         if ln.startswith("ITEM: ATOMS"):
             cols = ln.split()[2:]
-            data = np.array([[float(x) for x in l.split()] for l in lines[i + 1:] if l.strip() and not l.startswith("ITEM")])
+            body = [l for l in lines[i + 1:] if l.strip() and not l.startswith("ITEM")]
+            if not body:
+                for c in cols:
+                    out[c] = np.empty(0, dtype=float)
+                break
+            data = np.loadtxt(io.StringIO("\n".join(body)), dtype=float, ndmin=2)
             for k, c in enumerate(cols):
                 out[c] = data[:, k]
             break
@@ -102,14 +105,15 @@ def read_ave_vector(path: Path) -> list[np.ndarray]:
     for ln in Path(path).read_text().splitlines():
         if not ln.strip() or ln.startswith("#"):
             continue
-        t = ln.split()
-        if len(t) == 2 and n == 0:
-            n = int(t[1])
-            cur = []
-            continue
-        cur.append([float(x) for x in t])
+        if n == 0:
+            t = ln.split()
+            if len(t) == 2:
+                n = int(t[1])
+                cur = []
+                continue
+        cur.append(ln)
         if len(cur) == n:
-            blocks.append(np.array(cur))
+            blocks.append(np.loadtxt(io.StringIO("\n".join(cur)), dtype=float, ndmin=2))
             n = 0
     return blocks
 

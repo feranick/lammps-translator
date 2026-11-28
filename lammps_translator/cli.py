@@ -1,5 +1,4 @@
 """cli.py — command line: lmpt format | validate | run | inputs | bench | status | jobs | cancel | run-study
-Version: 2026.11.09.4
 
 Interrupted (Ctrl-C) while `run` or `bench` waits for SLURM jobs, the command says which jobs are left in the queue
 and how to cancel them (scancel <ids>, lmpt cancel REQUEST, cancel(request)); it cancels nothing and exits with 130.
@@ -9,13 +8,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from . import api
+from .io_util import read_json
 
 
 def _load(path: str) -> dict:
-    return json.loads(Path(path).read_text())
+    return read_json(path)
 
 
 def _summary(name: str, r: dict) -> str:

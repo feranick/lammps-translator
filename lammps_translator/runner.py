@@ -1,5 +1,4 @@
 """runner.py — one study end to end: build, write inputs stage by stage, run LAMMPS, read, analyse, check.
-Version: 2026.11.09.1
 
 Folder layout (<request>/<study>/):
     initial.data, potentials/, 00_setup/ (in.lammps, log.lammps, forces0.dump), 01_<stage>/ ..., run_all.sh,
@@ -8,8 +7,6 @@ progress.json tells api.status where a running study is.
 """
 from __future__ import annotations
 
-import json
-import math
 import os
 import shutil
 import tarfile
@@ -24,28 +21,14 @@ from . import analysis as A
 from . import deck as D
 from .build import System, build_system, read_data, write_data
 from .data import AMU_A3_TO_G_CM3, EV_TO_KJ_MOL, UNITS
-from .format import MD_KINDS, molecular, validate_study
+from .format import MD_KINDS, validate_study
+from .io_util import clean_json, write_json
 from .lammps import lmp_info, missing_styles, run as lmp_run
 from .potential import commands, model as make_model, resolve
 from .refcalc import compute as ref_compute
 from .results import read_ave_vector, read_dump, read_log, tags as tag_dict
 
-
-def _jsonable(x):
-    if isinstance(x, dict):
-        return {str(k): _jsonable(v) for k, v in x.items()}
-    if isinstance(x, (list, tuple)):
-        return [_jsonable(v) for v in x]
-    if isinstance(x, np.ndarray):
-        return _jsonable(x.tolist())
-    if isinstance(x, (np.floating, float)):
-        v = float(x)
-        return v if math.isfinite(v) else None
-    if isinstance(x, (np.integer,)):
-        return int(x)
-    if isinstance(x, np.bool_):
-        return bool(x)
-    return x
+_jsonable = clean_json
 
 
 def structure_info(s: System, units: str | None = None) -> dict:
@@ -85,9 +68,7 @@ class OutOfMemory(RuntimeError):
 
 
 def write_json_atomic(path: Path, obj) -> None:
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    tmp.write_text(json.dumps(obj, indent=1))
-    os.replace(tmp, path)
+    write_json(path, obj, indent=1)
 
 
 class Study:
@@ -146,8 +127,9 @@ class Study:
 
     # ----------------------------------------------------------------------------- running
     def progress(self, i: int, plan: list):
-        (self.folder / "progress.json").write_text(json.dumps(
-            {"current": i, "stages": plan, "started": self.t_start, "stage_started": time.time()}))
+        write_json(self.folder / "progress.json",
+                   {"current": i, "stages": plan, "started": self.t_start, "stage_started": time.time()},
+                   indent=None)
 
     def check_cancel(self):
         if (self.folder / "CANCEL").is_file():
@@ -624,7 +606,6 @@ def inputs(name: str, study: dict, folder: Path) -> dict:
     """Builds the study and writes every stage's input against the initial structure (no LAMMPS run)."""
     folder.mkdir(parents=True, exist_ok=True)
     st = Study(name, study, folder, 0, 1)
-    st.prepare = st.prepare  # noqa
     st.s0 = build_system(study)
     r = resolve(study, st.s0)
     if r["errors"]:

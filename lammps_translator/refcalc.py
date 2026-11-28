@@ -1,5 +1,4 @@
 """refcalc.py — an independent implementation of the energy, forces and stress of a structure.
-Version: 2026.11.7.1
 
 It reads the written data file and the normalised model (not the LAMMPS input), so a mistake in the
 translation (types, coefficients, units, cutoffs, charges, topology) shows up as a mismatch with LAMMPS.
@@ -35,8 +34,9 @@ def neighbours(pos: np.ndarray, box, rc: float):
     V = abs(np.linalg.det(A))
     widths = [V / np.linalg.norm(np.cross(A[(k + 1) % 3], A[(k + 2) % 3])) for k in range(3)]
     n = [int(math.ceil(rc / w)) for w in widths]
-    shifts = np.array([[i, j, k] for i in range(-n[0], n[0] + 1) for j in range(-n[1], n[1] + 1)
-                       for k in range(-n[2], n[2] + 1)], float) @ A
+    shifts = np.einsum("ij,jk->ik", np.array([[i, j, k] for i in range(-n[0], n[0] + 1)
+                                              for j in range(-n[1], n[1] + 1)
+                                              for k in range(-n[2], n[2] + 1)], float), A)
     N = len(pos)
     img = (pos[None, :, :] + shifts[:, None, :]).reshape(-1, 3)
     t0 = cKDTree(pos)
@@ -169,7 +169,7 @@ def _ewald(s, acc, qqr2e, special_pairs, rc):
     kmax = 2 * g * math.sqrt(-math.log(tol))
     nmax = [int(math.ceil(kmax / np.linalg.norm(B[d]))) + 1 for d in range(3)]
     grid = np.array(np.meshgrid(*[np.arange(-m, m + 1) for m in nmax], indexing="ij")).reshape(3, -1).T
-    K = grid @ B
+    K = np.einsum("ij,jk->ik", grid.astype(float), B)
     k2 = np.einsum("ka,ka->k", K, K)
     sel = (k2 > 0) & (k2 <= kmax * kmax)
     K, k2 = K[sel], k2[sel]
@@ -178,14 +178,15 @@ def _ewald(s, acc, qqr2e, special_pairs, rc):
     F = np.zeros_like(pos)
     for c0 in range(0, len(K), 2000):
         Kc, akc, k2c = K[c0:c0 + 2000], ak[c0:c0 + 2000], k2[c0:c0 + 2000]
-        ph = pos @ Kc.T
+        ph = np.einsum("ia,ka->ik", pos, Kc)
         cs, sn = np.cos(ph), np.sin(ph)
-        Sre, Sim = q @ cs, q @ sn
+        Sre = np.sum(q[:, None] * cs, axis=0)
+        Sim = np.sum(q[:, None] * sn, axis=0)
         S2 = Sre ** 2 + Sim ** 2
         E_rec += np.sum(akc * S2)
         W += np.einsum("k,ab->ab", akc * S2, np.eye(3)) - 2 * np.einsum(
             "k,ka,kb->ab", akc * S2 * (1 / k2c + 1 / (4 * g * g)), Kc, Kc)
-        F += q[:, None] * ((sn * Sre[None, :] - cs * Sim[None, :]) * akc[None, :]) @ Kc
+        F += q[:, None] * np.einsum("ik,ka->ia", (sn * Sre[None, :] - cs * Sim[None, :]) * akc[None, :], Kc)
     pref = 2 * math.pi / V * qqr2e
     acc.add("ecoul_long", pref * E_rec)
     acc.w += pref * W
@@ -206,7 +207,7 @@ def _ewald(s, acc, qqr2e, special_pairs, rc):
 def _min_image(d, A):
     f = np.linalg.solve(A.T, d)
     f -= np.round(f)
-    return A.T @ f
+    return np.einsum("ij,j->i", A.T, f)
 
 
 def _coul_cut(s, acc, qqr2e, i, j, rij, r, factor_coul):

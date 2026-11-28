@@ -1,5 +1,4 @@
 """potential.py — interactions: potential files, force-field typing, and the LAMMPS commands that set them.
-Version: 2026.11.7.1
 
 Every pair coefficient is written explicitly (mixing done here, not by LAMMPS), so the reference implementation
 uses the same numbers. 'model' (from model()) is the normalised description refcalc.py evaluates.
@@ -54,25 +53,33 @@ def find_file(name: str) -> Path | None:
     return None
 
 
-def _floats(path: Path, skip: int, n: int):
-    """n numbers after 'skip' lines (eam files wrap values freely)."""
-    vals = []
-    with open(path) as f:
-        for _ in range(skip):
-            f.readline()
-        for ln in f:
-            for t in ln.split():
-                vals.append(float(t))
-            if len(vals) >= n:
-                break
-    return vals[:n]
+_FILE_INFO_CACHE: dict[tuple, dict] = {}
+_FILE_INFO_CACHE_MAX = 64
+
+
+def _copy_file_info(info: dict) -> dict:
+    out = dict(info)
+    if isinstance(out.get("elements"), list):
+        out["elements"] = list(out["elements"])
+    if isinstance(out.get("masses"), dict):
+        out["masses"] = dict(out["masses"])
+    return out
 
 
 def file_info(style: str, path: Path) -> dict:
-    """Elements and cutoff from a potential file (what validation and auto-size need)."""
+    """Elements and cutoff from a potential file (what validation and auto-size need), cached by (path, mtime_ns, ino)."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return {"elements": None, "cutoff": None}
+    key = (style, str(p.resolve()), st.st_mtime_ns, st.st_ino)
+    hit = _FILE_INFO_CACHE.get(key)
+    if hit is not None:
+        return _copy_file_info(hit)
     info = {"elements": None, "cutoff": None}
     try:
-        lines = path.read_text(errors="replace").splitlines()
+        lines = p.read_text(errors="replace").splitlines()
     except OSError:
         return info
     if style == "eam":
@@ -119,6 +126,9 @@ def file_info(style: str, path: Path) -> dict:
                 cut = max(cut, p[10] + p[11])
         info["elements"] = sorted(els)
         info["cutoff"] = cut or None
+    if len(_FILE_INFO_CACHE) >= _FILE_INFO_CACHE_MAX:
+        _FILE_INFO_CACHE.pop(next(iter(_FILE_INFO_CACHE)))
+    _FILE_INFO_CACHE[key] = _copy_file_info(info)
     return info
 
 
@@ -332,7 +342,6 @@ def commands(study: dict, s, m: dict, pot_names: dict | None = None) -> tuple[li
     """(lines before read_data, lines after read_data) that set units, styles and coefficients.
     pot_names maps potential file names to the names written in the input (copies next to it)."""
     pot_names = pot_names or {}
-    nt = len(s.type_names)
     pre = [f"units {m['units']}", f"atom_style {s.atom_style}", "boundary p p p"]
     post = []
     if m["molecular"]:
@@ -400,6 +409,6 @@ def commands(study: dict, s, m: dict, pot_names: dict | None = None) -> tuple[li
             post.append(f"dihedral_coeff {k + 1} " + " ".join(_g(x) for x in d["k"]))
         sp = " ".join(_g(x) for x in m["special"])
         post.append(f"special_bonds lj {sp} coul {sp}")
-    post.append(f"neighbor 2.0 bin")
+    post.append("neighbor 2.0 bin")
     post.append("neigh_modify every 1 delay 0 check yes")
     return pre, post

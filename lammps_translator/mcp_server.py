@@ -1,5 +1,4 @@
 """mcp_server.py — MCP server: lets LLM-based tools run atomistic studies with LAMMPS.
-Version: 2026.11.09.4
 
 Tools (all JSON):
   study_format      the study format: systems, potentials, force fields, stages. Read it first.
@@ -31,7 +30,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import api, executor  # noqa: F401
+from . import api
 from .stale import GUARD
 
 try:  # MCP Python SDK 2.x
